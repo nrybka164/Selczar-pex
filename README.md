@@ -1,4 +1,4 @@
-[index (12).html](https://github.com/user-attachments/files/36289637/index.12.html)
+[index (15).html](https://github.com/user-attachments/files/36293207/index.15.html)
 <!doctype html>
 <html lang="pl">
 <head>
@@ -84,6 +84,10 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
 #prev.crown:after,#hudav.crown:after{content:'👑';position:absolute;left:50%;top:-30px;transform:translateX(-50%) rotate(-8deg);font-size:44px;line-height:1}
 #hudav{position:relative}
 #hudav.crown:after{font-size:30px;top:-22px}
+#mpbox{display:flex;gap:8px}#mpbox[hidden]{display:none}#mpbox input{text-transform:uppercase;text-align:center;letter-spacing:3px}
+#rcode{font:400 28px 'Press Start 2P',monospace;color:var(--accent);text-align:center;margin:0;letter-spacing:4px}
+#rlist{margin:0;padding:0;list-style:none;display:flex;flex-direction:column;gap:6px}#rlist li{background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:8px 12px}
+#rhost[hidden]{display:none}
 </style>
 </head>
 <body>
@@ -111,6 +115,7 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
     <div class="crownrow"><span id="ccount">👑 0</span><button class="btn ghost" id="wear" type="button" disabled>Załóż koronę</button></div>
     <input type="text" id="nick" maxlength="14" placeholder="Twój nick" aria-label="Twój nick">
     <button class="btn big" id="play" type="button">GRAJ</button>
+    <div id="mpbox"><button class="btn ghost" id="mk" type="button">Stwórz pokój</button><input type="text" id="code" maxlength="5" placeholder="KOD" aria-label="Kod pokoju"><button class="btn ghost" id="jn" type="button">Dołącz</button></div>
   </div>
   <div class="screen wide" id="maps" hidden>
     <h2>Wybierz mapę</h2>
@@ -122,6 +127,12 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
       <button class="card" type="button" disabled aria-label="Mapa zablokowana"><span class="q">?</span></button>
     </div>
     <button class="btn ghost" id="mback" type="button">Wróć</button>
+  </div>
+  <div class="screen" id="room" hidden>
+    <h2>Pokój</h2><p class="sub">Kod dla kolegów (max 5 osób, reszta to boty):</p><p id="rcode"></p>
+    <ul id="rlist"></ul><p class="help" id="rmsg"></p>
+    <div class="row" id="rhost"><button class="btn" id="rs1" type="button">Start: fontanna</button><button class="btn" id="rs2" type="button">Start: rondo</button></div>
+    <button class="btn ghost" id="rleave" type="button">Wyjdź</button>
   </div>
   <div class="screen" id="sum" hidden>
     <div id="scrown">👑</div>
@@ -138,6 +149,7 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
 </div>
 
 <script src="https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js"></script>
 <script>
 (function () {
   const $ = id => document.getElementById(id);
@@ -145,6 +157,8 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
   let save = {};
   try { save = JSON.parse(localStorage.getItem(KEY) || '{}') || {}; } catch (e) { save = {}; }
   const persist = () => { try { localStorage.setItem(KEY, JSON.stringify(save)); } catch (e) {} };
+  const net = { active: false, host: false, on: false, conns: [], hc: null, peer: null, code: '', to: 0 };
+  const isAuth = () => !net.active || net.host;
 
   /* ---------- Scena ---------- */
   const R = new THREE.WebGLRenderer({ antialias: true });
@@ -243,12 +257,10 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
       c.a += 1.1 * dt;
       const sa = Math.sin(c.a), ca = Math.cos(c.a), x = 8.3 * sa, z = 8.3 * ca;
       c.g.position.set(x, 0, z); c.g.rotation.y = Math.atan2(ca, -sa);
-      if (P.dead || ended || P.y > 1.3) return;
-      for (const k of [-1.1, 1.1]) {
-        if (Math.hypot(P.x - (x + ca * k), P.z - (z - sa * k)) < 1.35) {
-          P.hp = 0; hpUI(); P.dead = true; P.rt = 1.2; P.by = 'Auto'; feed('Przejechało Cię auto');
-          $('flash').style.opacity = 1; setTimeout(() => $('flash').style.opacity = 0, 150); return;
-        }
+      if (ended || !isAuth()) return;
+      for (const e of [P, ...bots]) {
+        if (!e.human || e.dead || (e.y || 0) > 1.3) continue;
+        for (const k of [-1.1, 1.1]) if (Math.hypot(e.x - (x + ca * k), e.z - (z - sa * k)) < 1.35) { if (e === P) flash(); die(e, null); break; }
       }
     });
   }
@@ -314,13 +326,13 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
   ].map(d => {
     const fm = new THREE.MeshBasicMaterial({ map: defFace(d[2]) });
     const b = makeAvatar(d[0], d[1], fm);
-    Object.assign(b, { ph: 0, ly: 0, amp: 0, sg: 1, x: 0, z: 0, hp: 100, dead: false, rt: 0, tx: 0, tz: 0, cd: 2 + Math.random() * 2, stuck: 0 });
-    loadTexFrom(d[3], t => { fm.map = t; fm.needsUpdate = true; }); // zdjęcia obok index.html (opcjonalne)
+    Object.assign(b, { ph: 0, ly: 0, amp: 0, sg: 1, x: 0, z: 0, hp: 100, dead: false, rt: 0, tx: 0, tz: 0, cd: 2 + Math.random() * 2, stuck: 0, name0: d[0], id: 0, human: false, kills: 0, hs: 0, y: 0, nx: 0, nz: 0, ny: 0, nyaw: 0, sn: false, fm, dm: fm.map });
+    loadTexFrom(d[3], t => { b.dm = t; if (!b.human) { fm.map = t; fm.needsUpdate = true; } }); // zdjęcia obok index.html (opcjonalne)
     return b;
   });
 
   /* ---------- Gracz ---------- */
-  const P = { x: 0, z: 15, y: 0, vy: 0, yaw: 0, pitch: 0, hp: 100, dead: false, cd: 0, kills: 0, rt: 0, hs: 0, log: [], t0: 0 };
+  const P = { id: 0, name: 'Ty', human: true, x: 0, z: 15, y: 0, vy: 0, yaw: 0, pitch: 0, hp: 100, dead: false, cd: 0, kills: 0, rt: 0, hs: 0, log: [], t0: 0 };
   const keys = {}; let down = false, started = false, locked = false, soft = false, rmb = false;
   const gun = new THREE.Group();
   [[.07, .07, .34, 0x2a2f3d, 0, 0, 0], [.06, .15, .08, 0x3a3f4d, 0, -.1, .1], [.05, .05, .04, 0xf2b84b, 0, 0, -.19]].forEach(p => {
@@ -328,15 +340,18 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
   });
   gun.position.set(.22, -.2, -.45); cam.add(gun);
 
-  function respawnPlayer() { P.hp = 100; P.dead = false; P.x = (Math.random() - .5) * 20; P.z = 14; P.y = 0; hpUI(); }
+  const spawnPos = id => { const a = id * 1.2566; return { x: Math.sin(a) * 14, z: Math.cos(a) * 14 }; };
+  let humanSpawns = [spawnPos(0)];
+  const entById = id => id === P.id ? P : bots.find(b => b.id === id);
+  function respawnPlayer() { const s = spawnPos(P.id); P.hp = 100; P.dead = false; P.x = s.x; P.z = s.z; P.y = 0; P.vy = 0; hpUI(); }
   function hpUI() { const f = $('hpfill'); f.style.width = Math.max(0, P.hp) + '%'; f.style.background = P.hp > 50 ? '#6fcf6f' : P.hp > 25 ? '#f2b84b' : '#e0685c'; }
   function pickTarget(b) {
     let x, z, n = 0; do { x = (Math.random() - .5) * 36; z = (Math.random() - .5) * 36; n++; } while ((blocked(x, z, .5) || (curMap === 'round' && Math.hypot(x, z) < 13)) && n < 30);
     b.tx = x; b.tz = z; b.stuck = 0;
   }
   function respawnBot(b) {
-    let n = 0; do { b.x = (Math.random() - .5) * 36; b.z = (Math.random() - .5) * 36; n++; } while ((blocked(b.x, b.z, .5) || (curMap === 'round' && Math.hypot(b.x, b.z) < 13) || Math.hypot(b.x - P.x, b.z - P.z) < 10) && n < 40);
-    b.hp = 100; b.dead = false; b.g.visible = true; pickTarget(b); label(b);
+    let n = 0; do { b.x = (Math.random() - .5) * 36; b.z = (Math.random() - .5) * 36; n++; } while ((blocked(b.x, b.z, .5) || (curMap === 'round' && Math.hypot(b.x, b.z) < 13) || humanSpawns.some(s => Math.hypot(b.x - s.x, b.z - s.z) < 9)) && n < 40);
+    b.hp = 100; b.dead = false; b.g.visible = true; b.nx = b.x; b.nz = b.z; pickTarget(b); label(b);
   }
   bots.forEach(respawnBot);
 
@@ -351,9 +366,9 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
   /* ---------- Kulki ---------- */
   const balls = [], bg = new THREE.SphereGeometry(.05, 8, 8);
   const bm = { p: new THREE.MeshBasicMaterial({ color: 0xff9a1f }), b: new THREE.MeshBasicMaterial({ color: 0x4fd1ff }) };
-  function fire(owner, from, dir, speed) {
-    const m = new THREE.Mesh(bg, bm[owner]); m.position.copy(from); scene.add(m);
-    balls.push({ owner, m, v: dir.clone().multiplyScalar(speed), life: 3 });
+  function fire(att, from, dir, speed) {
+    const m = new THREE.Mesh(bg, bm[att.human ? 'p' : 'b']); m.position.copy(from); scene.add(m);
+    balls.push({ att, m, v: dir.clone().multiplyScalar(speed), life: 3 });
   }
   function zone(ex, ez, ey, p) { // 'head' | 'body' | null
     const dy = p.y - ey, h = Math.hypot(p.x - ex, p.z - ez);
@@ -376,54 +391,83 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
       for (let s = 0; s < 4 && !dead; s++) {
         b.m.position.addScaledVector(b.v, dt / 4); const p = b.m.position;
         if (p.y < 0 || Math.abs(p.x) > 19.8 || Math.abs(p.z) > 19.8 || solid(p)) { dead = true; break; }
-        if (b.owner === 'p') {
-          for (const t of bots) { if (t.dead) continue; const z = zone(t.x, t.z, 0, p); if (z) { hurt(t, z === 'head' ? 50 : 25, z === 'head'); dead = true; break; } }
-        } else if (!P.dead) {
-          const z = zone(P.x, P.z, P.y, p); if (z) { hurt(P, z === 'head' ? 50 : 25, z === 'head', b.by); dead = true; }
+        for (const t of [P, ...bots]) {
+          if (t === b.att || t.dead) continue;
+          const z = zone(t.x, t.z, t.y || 0, p);
+          if (z) { if (isAuth()) hurt(t, z === 'head' ? 50 : 25, z === 'head', b.att); dead = true; break; }
         }
       }
       if (dead || b.life <= 0) { scene.remove(b.m); balls.splice(i, 1); }
     }
   }
   function feed(t) { const d = document.createElement('div'); d.textContent = t; $('feed').prepend(d); setTimeout(() => d.remove(), 4000); }
-  function hurt(t, amt, head, by) {
-    t.hp -= amt;
-    if (t === P) {
-      hpUI(); $('flash').style.opacity = 1; setTimeout(() => $('flash').style.opacity = 0, 150);
-      if (P.hp <= 0) { P.dead = true; P.rt = 1.2; P.by = by || 'Bot'; feed((by || 'Bot') + ' trafił Cię'); }
-    } else {
-      if (head) P.hs++;
-      const h = $('hm'); h.textContent = head ? 'GŁOWA −50' : '−25'; h.style.opacity = 1; clearTimeout(hurt.t); hurt.t = setTimeout(() => h.style.opacity = 0, 450);
-      label(t);
-      if (t.hp <= 0) { t.dead = true; t.rt = 4; t.g.visible = false; P.kills++; P.log.push({ name: t.name, head }); $('kills').textContent = P.kills; feed('Trafiłeś ' + t.name + (head ? ' w głowę' : ''));
-        if (bots.every(x => x.dead) && !ended) { ended = true; setTimeout(() => toLobby('win'), 900); } }
-    }
+  function bcast(m) { net.conns.forEach(c => { try { c.send(m); } catch (e) {} }); }
+  function say(t) { feed(t); bcast({ t: 'feed', x: t }); }
+  function flash() { $('flash').style.opacity = 1; setTimeout(() => $('flash').style.opacity = 0, 150); }
+  function hit(att, head) {
+    if (!att || !att.human) return;
+    if (att === P) { const h = $('hm'); h.textContent = head ? 'GŁOWA −50' : '−25'; h.style.opacity = 1; clearTimeout(hit.t); hit.t = setTimeout(() => h.style.opacity = 0, 450); }
+    else if (att.conn) { try { att.conn.send({ t: 'hm', h: head }); } catch (e) {} }
+  }
+  function hurt(t, amt, head, att) {
+    if (t.dead) return;
+    t.hp -= amt; if (att) { if (head) att.hs++; hit(att, head); }
+    if (t === P) { hpUI(); flash(); } else label(t);
+    if (t.hp <= 0) die(t, att, head);
+  }
+  function die(t, att, head) {
+    t.hp = 0; t.dead = true;
+    if (t === P) { hpUI(); P.by = att ? att.name : 'Auto'; } else { label(t); t.g.visible = false; }
+    if (att) { att.kills++; if (att === P) $('kills').textContent = P.kills; }
+    say(att ? att.name + ' wyeliminował ' + t.name + (head ? ' (głowa)' : '') : t.name + ' – przejechało go auto');
+    checkEnd();
+  }
+  function checkEnd() {
+    if (ended || !isAuth()) return;
+    const all = [P, ...bots], alive = all.filter(e => !e.dead), ah = alive.filter(e => e.human);
+    if (ah.length && alive.length > 1) return;
+    ended = true; const w = alive.length === 1 ? alive[0] : null;
+    setTimeout(() => {
+      const res = all.map(e => ({ id: e.id, n: e.name, k: e.kills, h: e.hs })).sort((a, b) => b.k - a.k);
+      const m = { t: 'end', w: w ? w.id : -1, wn: w ? w.name : '', res };
+      bcast(m); toLobby(m);
+    }, ah.length ? 900 : 1200);
   }
 
   /* ---------- Koniec rundy ---------- */
   const MAP_NAME = 'Żydowska fontanna';
-  function screen(n) { $('main').hidden = n !== 'main'; $('maps').hidden = n !== 'maps'; $('sum').hidden = n !== 'sum'; }
-  function toLobby(why) {
-    locked = false; soft = false; rmb = false; down = false; needReset = true;
+  function screen(n) { $('main').hidden = n !== 'main'; $('maps').hidden = n !== 'maps'; $('sum').hidden = n !== 'sum'; $('room').hidden = n !== 'room'; $('mpbox').hidden = net.active; }
+  function toLobby(m) {
+    locked = false; soft = false; rmb = false; down = false; needReset = true; net.on = false;
     try { if (document.pointerLockElement) document.exitPointerLock(); } catch (e) {}
-    const win = why === 'win', sec = Math.round((performance.now() - P.t0) / 1000);
-    $('sres').textContent = win ? 'WYGRAŁEŚ!' : 'PRZEGRAŁEŚ'; $('sres').className = win ? '' : 'lose';
+    const win = m.w === P.id, sec = Math.round((performance.now() - P.t0) / 1000), me = m.res.find(r => r.id === P.id) || { k: 0, h: 0 };
+    $('sres').textContent = win ? 'WYGRAŁEŚ!' : m.w < 0 ? 'KONIEC RUNDY' : 'PRZEGRAŁEŚ'; $('sres').className = win ? '' : 'lose';
     $('scrown').hidden = !win;
     if (win) { save.crowns = (save.crowns || 0) + 1; if (save.crowns === 1) save.wear = true; persist(); }
-    $('sby').textContent = win ? 'Pokonałeś wszystkich botów. Korony: ' + save.crowns + ' (+1)' : 'Zabił Cię: ' + (P.by || 'bot');
-    $('sk').textContent = P.kills + ' / ' + bots.length; $('sh').textContent = P.hs;
+    $('sby').textContent = m.w < 0 ? 'Nikt nie przeżył.' : win ? 'Ostatni na nogach. Korony: ' + save.crowns + ' (+1)' : 'Wygrał: ' + m.wn;
+    $('sk').textContent = me.k + ' / ' + (m.res.length - 1); $('sh').textContent = me.h;
     $('st').textContent = Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0');
     const ul = $('slist'); ul.textContent = '';
-    if (!P.log.length) { const li = document.createElement('li'); li.textContent = 'Nikogo nie zabiłeś.'; ul.appendChild(li); }
-    P.log.forEach((k, n) => { const li = document.createElement('li'); li.textContent = (n + 1) + '. ' + k.name + (k.head ? ' – strzał w głowę' : ''); if (k.head) li.className = 'hs'; ul.appendChild(li); });
+    m.res.forEach((r, n) => { const li = document.createElement('li'); li.textContent = (n + 1) + '. ' + r.n + ' – ' + r.k + ' zabitych, w głowę: ' + r.h; if (r.id === P.id) li.className = 'hs'; ul.appendChild(li); });
     applyCrown();
     $('play').textContent = 'ZAGRAJ JESZCZE RAZ';
     $('softhint').hidden = true; screen('sum'); $('lobby').hidden = false;
   }
-  function newRound() {
-    P.kills = 0; P.hs = 0; P.log = []; P.t0 = performance.now(); $('kills').textContent = 0; P.yaw = 0; P.pitch = 0; respawnPlayer();
+  function newRound(map, id, pl) {
+    setMap(map); P.id = id; P.name = (save.name || 'Ty').trim() || 'Ty';
+    P.kills = 0; P.hs = 0; P.t0 = performance.now(); $('kills').textContent = 0; P.yaw = 0; P.pitch = 0;
+    humanSpawns = [id].concat(pl.map(p => p.id)).map(spawnPos); respawnPlayer();
     balls.forEach(b => scene.remove(b.m)); balls.length = 0;
-    bots.forEach(respawnBot); ended = false; needReset = false;
+    const ids = [0, 1, 2, 3, 4].filter(i => i !== id);
+    bots.forEach((b, j) => {
+      b.id = ids[j]; const h = pl.find(p => p.id === b.id); b.human = !!h; b.conn = h && h.conn; b.name = h ? h.name : b.name0;
+      if (h && h.face) loadTexFrom(h.face, t => { b.fm.map = t; b.fm.needsUpdate = true; });
+      else { b.fm.map = h ? defFace('#e8bf95') : b.dm; b.fm.needsUpdate = true; }
+      b.kills = 0; b.hs = 0; b.y = 0; b.ny = 0; b.nyaw = 0; b.sn = true; b.amp = 0;
+      respawnBot(b);
+      if (h) { const s = spawnPos(b.id); b.x = b.nx = s.x; b.z = b.nz = s.z; label(b); }
+    });
+    ended = false; needReset = false; net.on = net.active;
   }
 
   /* ---------- Pętla ---------- */
@@ -438,30 +482,43 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
       const dx = -Math.sin(P.yaw) * f + Math.cos(P.yaw) * s, dz = -Math.cos(P.yaw) * f - Math.sin(P.yaw) * s, l = Math.hypot(dx, dz) || 1;
       if (f || s) move(P, dx / l * 5.5 * dt, dz / l * 5.5 * dt, .35);
       if (keys.Space && P.y === 0) P.vy = 6;
-    } else if ((P.rt -= dt) <= 0 && !ended) { ended = true; toLobby('dead'); }
+    }
     P.vy -= 18 * dt; P.y += P.vy * dt; if (P.y <= 0) { P.y = 0; P.vy = 0; }
     P.cd -= dt;
     if (down && !P.dead && P.cd <= 0) {
       P.cd = .28; kick = 1;
       cam.getWorldDirection(fwd);
-      fire('p', cam.position.clone().addScaledVector(fwd, .6), fwd, 70);
+      const fp = cam.position.clone().addScaledVector(fwd, .6); fire(P, fp, fwd, 70);
+      if (net.on && !net.host) { if (net.hc) net.hc.send({ t: 'fire', f: fp.toArray(), d: fwd.toArray() }); }
+      else if (net.on) bcast({ t: 'fire', o: P.id, f: fp.toArray(), d: fwd.toArray() });
     }
     kick = Math.max(0, kick - dt * 6);
     gun.position.z = -.45 + kick * .07; gun.rotation.x = kick * .15;
     cam.position.set(P.x, P.y + (P.dead ? .5 : 1.65), P.z); cam.rotation.set(P.pitch, P.yaw, 0);
 
+    const A = isAuth(), hum = [P, ...bots].filter(e => e.human && !e.dead);
     bots.forEach(b => {
       if (b.dead) return;
-      const dx = b.tx - b.x, dz = b.tz - b.z, d = Math.hypot(dx, dz);
-      let mv = false;
-      if (d < .5 || (b.stuck += dt) > 4) pickTarget(b); else { move(b, dx / d * 2.3 * dt, dz / d * 2.3 * dt, .35); mv = true; }
-      const ry = Math.atan2(P.x - b.x, P.z - b.z); b.g.rotation.y = ry;
-      b.g.position.set(b.x, walk(b, dt, mv, Math.atan2(dx, dz), ry), b.z);
-      if (!P.dead && !ended && (b.cd -= dt) <= 0) {
-        b.cd = 1.4 + Math.random() * 1.6;
-        const from = new THREE.Vector3(b.x + Math.sin(b.g.rotation.y) * .8, 1.3, b.z + Math.cos(b.g.rotation.y) * .8), to = new THREE.Vector3(P.x + (Math.random() - .5) * .9, P.y + 1.2 + (Math.random() - .5) * .8, P.z + (Math.random() - .5) * .9);
-        fire('b', from, to.sub(from).normalize(), 40); balls[balls.length - 1].by = b.name;
+      let mv = false, ma = 0, ry;
+      if (b.human || !A) { // zdalny gracz albo bot gospodarza: wygładzanie pozycji z sieci
+        const dx = b.nx - b.x, dz = b.nz - b.z, k = Math.min(1, dt * 14);
+        if (b.sn) { b.x = b.nx; b.z = b.nz; b.y = b.ny; b.sn = false; } else { b.x += dx * k; b.z += dz * k; b.y += (b.ny - b.y) * k; }
+        mv = Math.hypot(dx, dz) > .05; ma = Math.atan2(dx, dz); ry = b.nyaw + Math.PI;
+      } else {
+        const dx = b.tx - b.x, dz = b.tz - b.z, d = Math.hypot(dx, dz);
+        if (d < .5 || (b.stuck += dt) > 4) pickTarget(b); else { move(b, dx / d * 2.3 * dt, dz / d * 2.3 * dt, .35); mv = true; }
+        ma = Math.atan2(dx, dz);
+        let tg = null, td = 1e9; hum.forEach(h => { const q = Math.hypot(h.x - b.x, h.z - b.z); if (q < td) { td = q; tg = h; } });
+        ry = tg ? Math.atan2(tg.x - b.x, tg.z - b.z) : b.g.rotation.y;
+        if (tg && !ended && (b.cd -= dt) <= 0) {
+          b.cd = 1.4 + Math.random() * 1.6;
+          const from = new THREE.Vector3(b.x + Math.sin(ry) * .8, 1.3, b.z + Math.cos(ry) * .8), to = new THREE.Vector3(tg.x + (Math.random() - .5) * .9, (tg.y || 0) + 1.2 + (Math.random() - .5) * .8, tg.z + (Math.random() - .5) * .9);
+          const dir = to.sub(from).normalize(); fire(b, from, dir, 40);
+          if (net.on) bcast({ t: 'fire', o: b.id, f: from.toArray(), d: dir.toArray() });
+        }
       }
+      b.g.rotation.y = ry;
+      b.g.position.set(b.x, walk(b, dt, mv, ma, ry) + b.y, b.z);
     });
     stepBalls(dt);
     if (curMap === 'round') carsStep(dt);
@@ -470,8 +527,8 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
   let last = performance.now(), fitW = 0, fitH = 0;
   function loop(now) {
     const dt = Math.min(.05, (now - last) / 1000); last = now;
-    if (locked) { step(dt); R.render(scene, cam); }
-    else {
+    if (locked || net.on) { step(dt); netTick(dt); R.render(scene, cam); }
+    if (!locked) {
       const pc = $('pc'), w = pc.clientWidth, h = pc.clientHeight;
       if (w && h && (w !== fitW || h !== fitH)) {
         fitW = w; fitH = h; pr.setSize(w, h, false); pcam.aspect = w / h;
@@ -556,18 +613,140 @@ kbd{background:#14171f;border:1px solid var(--line);border-bottom-width:2px;bord
     if (started && !needReset) startGame(); else screen('maps');
   });
   $('mback').addEventListener('click', () => screen('main'));
-  $('sback').addEventListener('click', () => screen('main'));
+  $('sback').addEventListener('click', () => screen(net.active ? 'room' : 'main'));
   $('map1n').textContent = MAP_NAME;
   $('map1').addEventListener('click', () => startGame('fountain'));
   $('map2').addEventListener('click', () => startGame('round'));
   function startGame(id) {
     screen('main');
-    if (id && (id !== curMap || needReset)) { setMap(id); newRound(); } else if (needReset) newRound();
+    if (id || needReset) newRound(id || curMap, 0, []);
     if (!P.t0) P.t0 = performance.now();
     started = true; $('play').textContent = 'WRÓĆ DO GRY';
+    lockIn();
+  }
+  function lockIn() {
     try { const r = R.domElement.requestPointerLock(); if (r && r.catch) r.catch(() => {}); } catch (e) {}
     setTimeout(() => { if (!locked) { soft = true; locked = true; $('lobby').hidden = true; $('softhint').hidden = false; } }, 300);
   }
+  function startMP(map, id, pl) {
+    $('panel').hidden = true; screen('main'); newRound(map, id, pl);
+    started = true; $('play').textContent = 'WRÓĆ DO GRY'; lockIn();
+  }
+
+  /* ---------- Multiplayer (PeerJS, gospodarz liczy trafienia i boty) ---------- */
+  let pls = [], nacc = 0;
+  const me = () => ({ name: ((save.name || 'Ty').trim() || 'Ty').slice(0, 14), face: save.face || null });
+  const okFace = f => typeof f === 'string' && /^data:image\/(jpeg|png);base64,/.test(f) && f.length < 60000 ? f : null;
+  const vec = a => new THREE.Vector3(+a[0] || 0, +a[1] || 0, +a[2] || 0);
+  function drawRoster(names) {
+    const ul = $('rlist'); ul.textContent = '';
+    names.forEach(n => { const li = document.createElement('li'); li.textContent = String(n); ul.appendChild(li); });
+    $('rhost').hidden = !net.host;
+    $('rmsg').textContent = net.host ? 'Wolne miejsca (do 5) zajmą boty. Wybierz mapę i startuj.' : 'Czekaj, aż gospodarz wystartuje.';
+  }
+  function roster() { const n = pls.map(p => p.name); drawRoster(n); bcast({ t: 'ros', n }); }
+  function showRoom(code) { net.active = true; $('rcode').textContent = code; screen('room'); }
+  function leave() {
+    clearTimeout(net.to);
+    try { if (net.peer) net.peer.destroy(); } catch (e) {}
+    const was = net.active; net.peer = null; net.conns = []; net.hc = null; net.active = net.host = net.on = false; pls = [];
+    if (was) { locked = false; soft = false; needReset = true; try { document.exitPointerLock(); } catch (e) {} $('lobby').hidden = false; $('softhint').hidden = true; }
+    screen('main');
+  }
+  function noPeer() { if (typeof Peer === 'undefined') { alert('Nie załadowano PeerJS (brak internetu?).'); return true; } return false; }
+  function mkRoom(tries) {
+    if (noPeer()) return;
+    const code = Array.from({ length: 5 }, () => 'ABCDEFGHJKLMNPQRSTUVWXYZ'[Math.random() * 24 | 0]).join('');
+    const p = new Peer('selczarpex-' + code); net.peer = p;
+    p.on('open', () => { net.host = true; net.code = code; const m = me(); pls = [{ id: 0, name: m.name, face: m.face, conn: null }]; showRoom(code); roster(); });
+    p.on('error', e => {
+      if (e.type === 'unavailable-id' && (tries || 0) < 4) { try { p.destroy(); } catch (x) {} mkRoom((tries || 0) + 1); }
+      else { alert('Błąd sieci: ' + e.type); leave(); }
+    });
+    p.on('connection', c => hostConn(c));
+  }
+  function hostConn(c) {
+    let pl = null;
+    c.on('data', m => {
+      if (!m || typeof m !== 'object') return;
+      if (m.t === 'hello') {
+        if (pl) return;
+        const used = pls.map(p => p.id), id = [1, 2, 3, 4].find(i => !used.includes(i));
+        if (net.on || id === undefined) { c.send({ t: 'full' }); setTimeout(() => c.close(), 400); return; }
+        pl = { id, name: String(m.name || 'Gracz').slice(0, 14), face: okFace(m.face), conn: c };
+        pls.push(pl); net.conns.push(c); c.send({ t: 'wel', id }); roster();
+      } else if (!pl || !net.on) return;
+      else if (m.t === 'st') { const b = entById(pl.id); if (b && !b.dead) { b.nx = +m.x || 0; b.nz = +m.z || 0; b.ny = +m.y || 0; b.nyaw = +m.yaw || 0; } }
+      else if (m.t === 'fire') {
+        const b = entById(pl.id); if (!b || b.dead || ended) return;
+        const d = vec(m.d).normalize(); fire(b, vec(m.f), d, 70);
+        net.conns.forEach(o => { if (o !== c) { try { o.send({ t: 'fire', o: pl.id, f: m.f, d: m.d }); } catch (e) {} } });
+      }
+    });
+    c.on('close', () => {
+      if (!pl) return;
+      net.conns = net.conns.filter(o => o !== c); pls = pls.filter(p => p !== pl);
+      if (net.on) { const b = entById(pl.id); if (b && !b.dead) { b.human = false; b.dead = true; b.hp = 0; b.g.visible = false; say(pl.name + ' wyszedł'); checkEnd(); } }
+      else roster();
+    });
+  }
+  function joinRoom(code) {
+    code = code.trim().toUpperCase();
+    if (code.length !== 5) { alert('Kod pokoju ma 5 znaków.'); return; }
+    if (noPeer()) return;
+    const p = new Peer(); net.peer = p; net.code = code;
+    p.on('open', () => {
+      const c = p.connect('selczarpex-' + code, { reliable: true });
+      net.to = setTimeout(() => { alert('Nie udało się połączyć z pokojem ' + code + '.'); leave(); }, 10000);
+      c.on('open', () => { clearTimeout(net.to); net.hc = c; const m = me(); c.send({ t: 'hello', name: m.name, face: m.face }); });
+      c.on('data', guestMsg);
+      c.on('close', () => { if (net.active) { alert('Rozłączono z pokojem.'); leave(); } });
+    });
+    p.on('error', e => { alert(e.type === 'peer-unavailable' ? 'Nie ma pokoju o kodzie ' + code + '.' : 'Błąd sieci: ' + e.type); leave(); });
+  }
+  function guestMsg(m) {
+    if (!m || typeof m !== 'object') return;
+    if (m.t === 'wel') { P.id = m.id; showRoom(net.code); }
+    else if (m.t === 'full') { alert('Pokój jest pełny albo gra już trwa.'); leave(); }
+    else if (m.t === 'ros' && Array.isArray(m.n) && net.active && !net.on) drawRoster(m.n);
+    else if (m.t === 'start' && Array.isArray(m.pl)) {
+      const pl = m.pl.map(p => ({ id: p.id | 0, name: String(p.name || 'Gracz').slice(0, 14), face: okFace(p.face) }));
+      startMP(m.map === 'round' ? 'round' : 'fountain', m.you | 0, pl.filter(p => p.id !== (m.you | 0)));
+    }
+    else if (!net.on) return;
+    else if (m.t === 's' && Array.isArray(m.e)) {
+      (m.c || []).forEach((a, i) => { if (cars[i]) cars[i].a = +a || 0; });
+      m.e.forEach(r => {
+        if (r[0] === P.id) { if (r[5] < P.hp) flash(); P.hp = r[5]; hpUI(); P.kills = r[7]; $('kills').textContent = P.kills; if (r[6] && !P.dead) P.dead = true; return; }
+        const b = entById(r[0]); if (!b) return;
+        b.nx = r[1]; b.nz = r[2]; b.ny = r[3]; b.nyaw = r[4];
+        if (b.hp !== r[5]) { b.hp = r[5]; label(b); }
+        if (r[6] && !b.dead) { b.dead = true; b.g.visible = false; }
+      });
+    }
+    else if (m.t === 'fire') { const a = entById(m.o | 0); if (a && !a.dead) fire(a, vec(m.f), vec(m.d).normalize(), a.human ? 70 : 40); }
+    else if (m.t === 'hm') hit(P, !!m.h);
+    else if (m.t === 'feed') feed(String(m.x).slice(0, 80));
+    else if (m.t === 'end' && Array.isArray(m.res)) toLobby(m);
+  }
+  function netTick(dt) {
+    if (!net.on || (nacc += dt) < .05) return; nacc = 0;
+    const r2 = v => Math.round(v * 100) / 100;
+    if (net.host) bcast({ t: 's', c: cars.map(c => Math.round(c.a * 1000) / 1000), e: [P, ...bots].map(e => [e.id, r2(e.x), r2(e.z), r2(e.y || 0), r2(e === P ? P.yaw : e.human ? e.nyaw : e.g.rotation.y - Math.PI), Math.max(0, e.hp), e.dead ? 1 : 0, e.kills]) });
+    else if (net.hc) net.hc.send({ t: 'st', x: r2(P.x), z: r2(P.z), y: r2(P.y), yaw: r2(P.yaw) });
+  }
+  function hostStart(map) {
+    if (!net.host) return;
+    const m = me(); pls[0].name = m.name; pls[0].face = m.face;
+    const pl = pls.map(p => ({ id: p.id, name: p.name, face: p.face }));
+    pls.forEach(p => { if (p.conn) p.conn.send({ t: 'start', map, you: p.id, pl }); });
+    startMP(map, 0, pls.filter(p => p.id !== 0));
+  }
+  $('mk').addEventListener('click', () => mkRoom(0));
+  $('jn').addEventListener('click', () => joinRoom($('code').value));
+  $('rs1').addEventListener('click', () => hostStart('fountain'));
+  $('rs2').addEventListener('click', () => hostStart('round'));
+  $('rleave').addEventListener('click', leave);
   paintFace(); applyCrown();
   requestAnimationFrame(loop);
 })();
